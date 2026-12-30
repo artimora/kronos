@@ -1,11 +1,7 @@
-﻿using System.Net;
-
-namespace Artimora.Kronos;
+﻿namespace Artimora.Kronos;
 
 public partial class Server
 {
-    private HttpListener listener = null!;
-
     private readonly Dictionary<string, Dictionary<string, UserRequestMethod>> requestHandlers = new();
 
     internal static string GetReturnType(ReturnType returnType)

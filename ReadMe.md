@@ -36,6 +36,34 @@ await new Server.Builder
     .Listen();
 ```
 
+### Stopping the server
+
+Pass a `CancellationToken` to stop listening even when no requests are arriving.
+For example, to serve on port 3001 for one minute:
+
+```csharp
+using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(1));
+var server = new Server.Builder
+{
+    ["/"] = { [RequestMethod.Get] = d => d.Text("Hello, World!") }
+}.Build();
+
+try
+{
+    await server.Listen(3001, timeout.Token);
+}
+catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+{
+    // The listener has released the port.
+}
+```
+
+You can also use `server.Listen(token)` for the default port or
+`server.Listen(["http://localhost:3001/"], token)` for custom prefixes.
+Cancellation ends that call to `Listen` with the supplied token. Calling
+`server.Shutdown()` stops the server and lets `Listen` return normally.
+In either case, a request already being handled can finish its response.
+
 ### URL Params
 
 Visiting `http://localhost:3000/test` will return `id: test`
