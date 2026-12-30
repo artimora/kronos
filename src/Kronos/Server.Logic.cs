@@ -9,26 +9,33 @@ public partial class Server
 {
     private int port = 3001;
 
-    // highkey the main reason a Shutdown and shouldRun duo is used here is that i have zero idea how CancellationToken works
-    private bool shouldRun = true;
-    public void Shutdown() => shouldRun = false;
+    private readonly CancellationTokenSource shutdown = new();
 
-    public async Task Listen() => await Listen(port);
+    public void Shutdown() => shutdown.Cancel();
 
-    public async Task Listen(int targetPort)
+    public Task Listen() => Listen(port);
+    public Task Listen(CancellationToken cancellationToken) => Listen(port, cancellationToken);
+    public Task Listen(int targetPort) => Listen(targetPort, CancellationToken.None);
+
+    public Task Listen(int targetPort, CancellationToken cancellationToken)
     {
+        if (cancellationToken.IsCancellationRequested)
+            return Task.FromCanceled(cancellationToken);
+
         port = targetPort;
-
-        var uris = new string[2];
-        uris[0] = $"http://127.0.0.1:{port}/";
-        uris[1] = $"http://localhost:{port}/";
-
-        await Listen(uris);
+        return Listen([$"http://127.0.0.1:{targetPort}/", $"http://localhost:{targetPort}/"], cancellationToken);
     }
 
-    public async Task Listen(params string[] baseUris)
+    public Task Listen(params string[] baseUris) => Listen(baseUris, CancellationToken.None);
+
+    public async Task Listen(string[] baseUris, CancellationToken cancellationToken)
     {
-        listener = new HttpListener();
+        cancellationToken.ThrowIfCancellationRequested();
+        if (shutdown.IsCancellationRequested)
+            return;
+
+        using var stopping = CancellationTokenSource.CreateLinkedTokenSource(shutdown.Token, cancellationToken);
+        using var listener = new HttpListener();
 
         foreach (var uri in baseUris)
             listener.Prefixes.Add(uri);
@@ -38,21 +45,33 @@ public partial class Server
         Log.Network(baseUris.AddFirstItem("Listening for connections in the following places:"), "Kronos");
         Console.WriteLine();
 
-        try
-        {
-            await HandleIncomingConnections();
-        }
-        finally
-        {
-            listener.Close();
-        }
+        await HandleIncomingConnections(listener, stopping.Token);
+        cancellationToken.ThrowIfCancellationRequested();
     }
 
-    private async Task HandleIncomingConnections()
+    private async Task HandleIncomingConnections(HttpListener listener, CancellationToken stopping)
     {
-        while (shouldRun)
+        while (!stopping.IsCancellationRequested)
         {
-            var ctx = await listener.GetContextAsync();
+            // Stop interrupts a pending accept, but also aborts active responses.
+            // Unregister it before handing the request to user code.
+            var pending = listener.GetContextAsync();
+            HttpListenerContext ctx;
+            using (stopping.Register(listener.Stop))
+            {
+                try
+                {
+                    ctx = await pending;
+                }
+                catch (Exception e) when (stopping.IsCancellationRequested &&
+                                          e is HttpListenerException or ObjectDisposedException)
+                {
+                    return;
+                }
+            }
+
+            if (stopping.IsCancellationRequested)
+                return;
 
             var req = ctx.Request;
             var resp = ctx.Response;
